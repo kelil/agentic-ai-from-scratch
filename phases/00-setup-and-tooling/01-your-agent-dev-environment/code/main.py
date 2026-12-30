@@ -48,7 +48,7 @@ ROUTES = {
               ["python", "venv", "git", "secrets"],
               "python3 phases/00-setup-and-tooling/02-python-typescript-for-agents/code/main.py"),
     "real-model": ("Run any lesson against a real model with AGENT_BASE_URL + AGENT_MODEL",
-                   ["python", "secrets", "model", "keys"],
+                   ["python", "secrets", "model", "keys","disk"],
                    "AGENT_BASE_URL={base} AGENT_MODEL={model} python3 phases/03-the-agent-loop/01-the-agent-loop-in-120-lines/code/main.py"),
     "typescript": ("Lesson 00.02: the TypeScript versions, run with Node's type stripping",
                    ["node"],
@@ -59,6 +59,9 @@ ROUTES = {
     "sdks": ("Phase 09 and 11.06: the optional with_<framework>.py demos",
              ["python", "venv", "installer", "packages", "claude-cli"],
              "pip install -r phases/09-frameworks-and-sdks/02-langgraph-state-graphs/code/requirements.txt"),
+    "tool-calling": ("Check whether a model supports tool calling",
+                 ["model", "tool-calling"],
+                 ""),
 }
 ROUTES["all"] = ("Every route above", list(dict.fromkeys(c for r in ROUTES.values() for c in r[1])),
                  ROUTES["start"][2])
@@ -93,7 +96,7 @@ FIXES = {
 
 
 def fix(tool: str, system: str) -> str:
-    return FIXES[tool].get(system, FIXES[tool]["linux"])
+    return FIXES[tool][system]
 
 
 # ---------------------------------------------------------------- probes
@@ -124,12 +127,38 @@ def check_python(version: tuple = tuple(sys.version_info[:3]), system: str = os_
     return Check("Python", "fail", f"{shown} (lessons use 3.10+ syntax such as `int | str`)", fix("python", system))
 
 
-def check_venv(prefix: str = sys.prefix, base: str = sys.base_prefix, required: bool = False) -> Check:
+def check_disk_space(path: str = ".") -> Check:
+    usage = shutil.disk_usage(path)
+    free_gb = usage.free / (1024 ** 3)
+    if free_gb < 10:
+         return Check(
+            "Disk space",
+            "warn",
+            f"{free_gb:.1f} GB free (recommended: at least 10 GB)",
+            "Free up disk space before downloading additional models."
+        )
+    return Check ("Disk space", "ok", f"{free_gb:.1f} GB free"    )
+
+
+
+
+def check_venv(prefix=sys.prefix, base=sys.base_prefix,
+               required=False, system=os_name()):
     if prefix != base:
         return Check("Virtual env", "ok", prefix)
-    return Check("Virtual env", "fail" if required else "warn", "not active",
-                 "uv venv && source .venv/bin/activate   (or: python3 -m venv .venv)")
 
+    activation = (
+        ".venv\\Scripts\\Activate.ps1"
+        if system == "windows"
+        else "source .venv/bin/activate"
+    )
+
+    return Check(
+        "Virtual env",
+        "fail" if required else "warn",
+        "not active",
+        f"uv venv && {activation}"
+    )
 
 def check_binary(name: str, tool: str, required: bool, system: str = os_name(),
                  which: Callable[[str], str | None] = shutil.which,
@@ -151,17 +180,26 @@ def check_binary(name: str, tool: str, required: bool, system: str = os_name(),
 def git_lines(cmd: list[str]) -> list[str] | None:
     """stdout lines of a git command, or None when this isn't a git repo (or git is missing)."""
     out = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-    return out.stdout.split() if out.returncode == 0 else None
+    return out.stdout.splitlines() if out.returncode == 0 else None
 
 
-def check_secrets(git_ls: Callable[[list[str]], list[str] | None] = git_lines, root: str = ".") -> Check:
+def git_grep_lines(cmd: list[str]) -> list[str] | None:
+    """Return matching Git grep lines; an empty result is not an error."""
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    return out.stdout.splitlines() if out.returncode in (0, 1) else None
+
+def check_secrets(git_ls: Callable[[list[str]], list[str] | None] = git_lines, root: str = ".",git_search: Callable[[list[str]], list[str] | None] = git_grep_lines) -> Check:
     """A .env that git will commit is the most common way keys leak. Look before it happens."""
     pattern = ["--", ".env", "*.env", ".env.*", "**/.env", "**/.env.*"]
     try:
         tracked = git_ls(["git", "-C", root, "ls-files", *pattern])
         loose = git_ls(["git", "-C", root, "ls-files", "--others", "--exclude-standard", *pattern])
+        matches = git_search([
+            "git", "-C", root, "grep", "-n", "-I", "-E",
+            "sk-|ghp_|AKIA"
+        ])
     except (OSError, subprocess.SubprocessError):
-        tracked = loose = None
+        tracked = loose = matches = None
     if tracked is None or loose is None:
         return Check("Secrets", "ok", "not a git repo yet, nothing to leak")
     tracked = [f for f in tracked if not f.endswith((".example", ".sample"))]
@@ -171,6 +209,20 @@ def check_secrets(git_ls: Callable[[list[str]], list[str] | None] = git_lines, r
                      f"git rm --cached {tracked[0]} && echo '.env' >> .gitignore, then rotate every key in it")
     if loose:
         return Check("Secrets", "warn", f"not ignored by git: {', '.join(loose)}", "echo '.env' >> .gitignore")
+    if matches:
+        locations = []
+        for match in matches:
+            parts = match.split(":", 2)
+            if len(parts) >= 2:
+                locations.append(f"{parts[0]}:{parts[1]}")
+
+        if locations:
+            return Check(
+                "Secrets",
+                "fail",
+                "potential credentials found: " + ", ".join(locations),
+                "Review the reported lines, remove real credentials, and rotate exposed keys."
+            )
     return Check("Secrets", "ok", "no .env files that git would commit")
 
 
@@ -252,7 +304,13 @@ def check_docker(which: Callable[[str], str | None] = shutil.which, run: Callabl
         server = ""
     if not server or not version_tuple(server):
         return Check("docker", "warn", "installed, but the daemon isn't running",
-                     "Start Docker Desktop, or: colima start" if system == "macos" else "sudo systemctl start docker")
+                     (
+    "Start Docker Desktop"
+    if system == "windows"
+    else "Start Docker Desktop, or: colima start"
+    if system == "macos"
+    else "sudo systemctl start docker"
+))
     return Check("docker", "ok", f"daemon {server}")
 
 
@@ -299,6 +357,7 @@ def collect(route: str, env: dict = os.environ) -> tuple[list[Check], dict]:
         "git": lambda: check_binary("git", "git", required=True, system=system),
         "secrets": lambda: check_secrets(),
         "keys": lambda: check_keys(env),
+        "disk": lambda: check_disk_space(),
         "node": lambda: check_binary("node", "node", required=True, system=system, minimum=(23, 6),
                                      why="runs .ts files directly from 23.6"),
         "bash": lambda: check_binary("bash", "bash", required=True, system=system),
@@ -313,6 +372,8 @@ def collect(route: str, env: dict = os.environ) -> tuple[list[Check], dict]:
     for cid in ROUTES[route][1]:
         if cid == "model":
             c, endpoint = check_model(env, system=system)
+        elif cid == "tool-calling":
+            c = check_tool_calling(endpoint, env)
         else:
             c = makers[cid]()
         if cid == "claude-cli" and c.status != "ok":
@@ -351,6 +412,51 @@ def ping(endpoint: dict, env: dict = os.environ, post: Callable[..., dict] | Non
         return f"ping {endpoint['model']} failed: {getattr(e, 'code', '')} {type(e).__name__}".replace("  ", " ")
     return f"ping {endpoint['model']} -> {text!r} in {time.perf_counter() - t:.1f}s"
 
+
+def check_tool_calling(endpoint: dict, env: dict = os.environ,
+                       post: Callable[..., dict] | None = None) -> Check:
+    """Check whether the model can return a tool call."""
+
+    body = {
+        "model": endpoint["model"],
+        "messages": [
+            {"role": "user", "content": "What time is it? Use the get_time tool."}
+        ],
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "get_time",
+                "description": "Returns the current time.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            }
+        }],
+        "tool_choice": "required",
+        "max_tokens": 100
+    }
+
+    headers = {"Content-Type": "application/json"}
+    if env.get("AGENT_API_KEY"):
+        headers["Authorization"] = f"Bearer {env['AGENT_API_KEY']}"
+
+    def http_post(url: str, data: dict, hdrs: dict) -> dict:
+        req = urllib.request.Request(url, data=json.dumps(data).encode(), headers=hdrs)
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            return json.load(resp)
+
+    try:
+        reply = (post or http_post)(
+            f"{endpoint['base']}/chat/completions", body, headers
+        )
+        message = reply["choices"][0]["message"]
+        if message.get("tool_calls"):
+            return Check("Tool calling", "ok", "supported (get_time tool call returned)")
+        return Check("Tool calling", "warn", "no tool_calls returned")
+    except Exception as e:
+        return Check("Tool calling", "warn", f"request failed: {type(e).__name__}")
 
 ICONS = {"ok": "[ok]  ", "warn": "[warn]", "fail": "[FAIL]", "later": "[todo]"}
 

@@ -33,3 +33,21 @@ jobs:
         run: node scripts/build.mjs --check
       - name: Site scripts parse
         run: for f in site/assets/*.js; do node --check "$f"; done
+  agent-doctor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Run agent-doctor
+        run: python main.py --route start
+        working-directory: phases/00-setup-and-tooling/01-your-agent-dev-environment/code
