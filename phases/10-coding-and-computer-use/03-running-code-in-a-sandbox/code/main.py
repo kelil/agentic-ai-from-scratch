@@ -68,7 +68,10 @@ def _apply_limits(limits: Limits, applied: list[str]):
                             ("RLIMIT_FSIZE", limits.file_size_mb * 1024 * 1024),
                             ("RLIMIT_AS", limits.memory_mb * 1024 * 1024)):
             try:
-                resource.setrlimit(getattr(resource, name), (value, value))
+                soft = value
+                hard = value + 1 if name == "RLIMIT_CPU" else value
+                resource.setrlimit(getattr(resource, os.name), (soft, hard))
+                #resource.setrlimit(getattr(resource, name), (value, value))
             except (ValueError, OSError, AttributeError):
                 pass
     if resource is not None:

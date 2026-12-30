@@ -19,7 +19,7 @@ from typing import Any, Iterator, Literal, get_args
 
 # ---------------------------------------------------------------- 1. typed messages
 
-Role = Literal["system", "user", "assistant", "tool"]
+Role = Literal["system", "user", "assistant", "tool", "developer"]
 
 
 @dataclass(frozen=True)
@@ -34,7 +34,6 @@ class Message:
             raise ValueError(f"role must be one of {get_args(Role)}, got {self.role!r}")
         if self.role == "tool" and not self.tool_call_id:
             raise ValueError("tool messages need a tool_call_id")
-
 
 # ---------------------------------------------------------------- 2. JSON at the boundary
 
@@ -80,8 +79,14 @@ async def run_sequential(jobs: list[tuple[str, float]]) -> list[str]:
 async def run_concurrent(jobs: list[tuple[str, float]], limit: int = 3,
                          timeout: float = 1.0) -> tuple[list[dict], int]:
     gate, live = asyncio.Semaphore(limit), [0, 0]
-    results = await asyncio.gather(*(call_one(p, lat, timeout, gate, live) for p, lat in jobs))
-    return list(results), live[1]                  # gather keeps input order
+    tasks = []
+
+    async with asyncio.TaskGroup() as group:
+        for p, lat in jobs:
+            task = group.create_task(call_one(p, lat, timeout, gate, live))
+            tasks.append(task)
+
+    return [task.result() for task in tasks], live[1]                 # gather keeps input order
 
 
 # ---------------------------------------------------------------- 4. generators for streaming
@@ -106,7 +111,7 @@ JOBS = [("summarize the doc", 0.30), ("extract the dates", 0.25),
 
 
 def main() -> None:
-    msgs = [Message("system", "You are terse."), Message("user", "hi"),
+    msgs = [Message("system", "You are terse."), Message("user", "hi"), Message("developer", "Always answer clearly."),
             Message("tool", '{"temp": 21}', tool_call_id="call_1")]
     wire = to_wire(msgs)
     print("1-2. typed messages -> JSON -> messages")
