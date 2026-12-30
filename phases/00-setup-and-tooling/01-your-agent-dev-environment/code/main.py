@@ -61,7 +61,7 @@ ROUTES = {
              "pip install -r phases/09-frameworks-and-sdks/02-langgraph-state-graphs/code/requirements.txt"),
     "tool-calling": ("Check whether a model supports tool calling",
                  ["model", "tool-calling"],
-                 ""),
+                 "python3 main.py --route real-model"),
 }
 ROUTES["all"] = ("Every route above", list(dict.fromkeys(c for r in ROUTES.values() for c in r[1])),
                  ROUTES["start"][2])
@@ -96,7 +96,7 @@ FIXES = {
 
 
 def fix(tool: str, system: str) -> str:
-    return FIXES[tool][system]
+    return FIXES[tool].get(system, FIXES[tool]["linux"])
 
 
 # ---------------------------------------------------------------- probes
@@ -196,7 +196,7 @@ def check_secrets(git_ls: Callable[[list[str]], list[str] | None] = git_lines, r
         loose = git_ls(["git", "-C", root, "ls-files", "--others", "--exclude-standard", *pattern])
         matches = git_search([
             "git", "-C", root, "grep", "-n", "-I", "-E",
-            "sk-|ghp_|AKIA"
+           r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}"
         ])
     except (OSError, subprocess.SubprocessError):
         tracked = loose = matches = None

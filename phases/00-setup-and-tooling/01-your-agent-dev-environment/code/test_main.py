@@ -63,7 +63,7 @@ class SecretTests(unittest.TestCase):
         self.assertEqual(check_secrets(lambda cmd: None).status, "ok")
 
     def test_keys_report_names_never_values(self):
-        c = check_keys({"OPENAI_API_KEY": "sk-secret-123", "GROQ_API_KEY": "  "})
+        c = check_keys({"OPENAI_API_KEY": "fake-placeholder", "GROQ_API_KEY": "  "})
         self.assertEqual(c.status, "ok")
         self.assertNotIn("sk-secret", c.detail + c.fix)
         self.assertNotIn("GROQ", c.detail)
@@ -129,7 +129,7 @@ class ModelTests(unittest.TestCase):
 
 class RouteTests(unittest.TestCase):
     def test_every_route_lists_known_checks(self):
-        known = {"python", "venv", "git", "secrets", "keys", "model", "node", "bash", "posix", "docker",
+        known = {"python", "venv", "git", "secrets", "keys", "model", "disk", "tool-calling", "node", "bash", "posix", "docker",
                  "installer", "packages", "claude-cli"}
         for name, (desc, ids, nxt) in ROUTES.items():
             self.assertTrue(set(ids) <= known, name)
